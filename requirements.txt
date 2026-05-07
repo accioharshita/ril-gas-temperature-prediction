@@ -1,0 +1,6 @@
+streamlit
+pandas
+requests
+plotly
+google-auth
+google-auth-httplib2
