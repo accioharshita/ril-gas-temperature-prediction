@@ -15,10 +15,9 @@ st.set_page_config(
 )
 
 # --- GCP CONFIGURATION ---
-# The URL from your screenshot
 GCP_ENDPOINT = "https://us-central1-aiplatform.googleapis.com/v1/projects/907846411706/locations/us-central1/endpoints/3685361215921455104:predict"
 
-# The 16 specific features from your data
+# The 16 specific features (ORDER IS CRITICAL)
 feature_names = [
     "Gas Production (SCMD)", "Annulus Pressure (barg)", "Separator Pressure (barg)", 
     "Tubing Water Rate (m3/day)", "Ambient Temperature (deg C)", "Seam III Depth (mtrs)", 
@@ -32,7 +31,6 @@ feature_names = [
 def get_access_token():
     """Generates a fresh OAuth2 token using the Service Account secrets."""
     try:
-        # This looks for a [gcp_service_account] section in your Streamlit Secrets
         info = st.secrets["gcp_service_account"]
         credentials = service_account.Credentials.from_service_account_info(info)
         scoped_credentials = credentials.with_scopes(['https://www.googleapis.com/auth/cloud-platform'])
@@ -41,11 +39,11 @@ def get_access_token():
         scoped_credentials.refresh(auth_request)
         return scoped_credentials.token
     except Exception as e:
-        st.error(f"Authentication Error: Ensure GCP Service Account is set in Secrets. {e}")
+        st.error(f"Authentication Error: {e}")
         return None
 
 def call_gcp_endpoint(data_rows):
-    """Sends data to Vertex AI and retrieves predictions."""
+    """Sends raw numerical values to Vertex AI to satisfy ColumnTransformer requirements."""
     token = get_access_token()
     if not token:
         return None
@@ -55,24 +53,20 @@ def call_gcp_endpoint(data_rows):
         "Authorization": f"Bearer {token}" 
     }
     
-    # Vertex AI expects: {"instances": [{"feature1": val, "feature2": val}, {...}]}
-    instances = []
-    for row in data_rows:
-        instances.append(dict(zip(feature_names, row)))
-    
-    payload = {"instances": instances}
+    # FIX: Send only values in a list of lists format. 
+    # This ensures the ColumnTransformer receives 16 features based on position.
+    payload = {"instances": data_rows}
     
     try:
         response = requests.post(GCP_ENDPOINT, json=payload, headers=headers)
         response.raise_for_status()
         result = response.json()
         
-        # Vertex AI typically returns a list of values
         return result.get("predictions", [])
     except requests.exceptions.RequestException as e:
         st.error(f"GCP Prediction Error: {e}")
-        if response.text:
-            st.code(response.text) # Show detailed error from Google
+        if hasattr(e, 'response') and e.response is not None:
+            st.code(e.response.text)
         return None
 
 # --- SIDEBAR ---
@@ -98,11 +92,11 @@ if app_mode == "Single Prediction":
             if feature == "Well Type":
                 input_values[feature] = st.selectbox(feature, ["Horizontal", "Vertical", "Directional"])
             else:
-                input_values[feature] = st.number_input(feature, value=0.0, format="%.2f")
+                input_values[feature] = st.number_input(feature, value=0.0, format="%.4f")
             
     if st.button("Predict Temperature", type="primary", use_container_width=True):
         with st.spinner("Analyzing data..."):
-            # Prepare payload: list containing one list of values
+            # Ensure values are sent in the exact order of feature_names
             data_row = [input_values[f] for f in feature_names]
             prediction = call_gcp_endpoint([data_row])
             
@@ -119,9 +113,10 @@ elif app_mode == "Bulk Prediction (CSV)":
         st.write("Preview:", df.head(3))
         
         if st.button("Run Batch Prediction", type="primary"):
-            # Ensure column order matches feature_names
             try:
+                # Convert the dataframe rows to a list of lists (raw values)
                 data_to_predict = df[feature_names].values.tolist()
+                
                 with st.spinner(f"Processing {len(df)} rows..."):
                     results = call_gcp_endpoint(data_to_predict)
                     
@@ -129,12 +124,12 @@ elif app_mode == "Bulk Prediction (CSV)":
                         df['Predicted_Temp'] = results
                         st.success("Batch Processing Successful")
                         
-                        # Metrics & Plot
-                        m1, m2 = st.columns(2)
-                        m1.metric("Average Predicted Temp", f"{df['Predicted_Temp'].mean():.2f} °C")
-                        m2.metric("Max Predicted Temp", f"{df['Predicted_Temp'].max():.2f} °C")
+                        m1, m2, m3 = st.columns(3)
+                        m1.metric("Average Temp", f"{df['Predicted_Temp'].mean():.2f} °C")
+                        m2.metric("Max Temp", f"{df['Predicted_Temp'].max():.2f} °C")
+                        m3.metric("Min Temp", f"{df['Predicted_Temp'].min():.2f} °C")
                         
-                        fig = px.histogram(df, x="Predicted_Temp", title="Distribution of Predictions")
+                        fig = px.line(df, y="Predicted_Temp", title="Temperature Trends")
                         st.plotly_chart(fig, use_container_width=True)
                         
                         st.download_button("Download Results", df.to_csv(index=False), "results.csv")
